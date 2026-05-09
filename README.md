@@ -51,42 +51,44 @@ Abra **http://localhost:5173**.
 
 ## 🔌 Conectar a Evolution e o N8N que voce ja tem
 
-Voce ja tem o stack rodando no setup Orion (`n8n.escritoriowl.xyz`,
-`evolution.escritoriowl.xyz`, etc.). Para o Zaplytics escutar mensagens reais,
-faca em qualquer ordem:
+Voce ja tem o stack rodando no setup Orion (`n8n.escritoriowl.xyz` e
+`evolution.escritoriowl.xyz`). Como **tudo eh VPS-VPS**, o fluxo e direto
+e nao precisa de tunel/ngrok:
 
-### A) Importar os 4 workflows no seu N8N
-
-1. Abra `https://n8n.escritoriowl.xyz`
-2. Em **Settings → Variables** crie:
-   - `ZAPLYTICS_API_URL` = URL onde a API esta rodando (ex.: `http://host.docker.internal:4000` se rodando local + N8N em Docker, ou `https://zaplytics.escritoriowl.xyz` quando estiver no VPS)
-   - `ZAPLYTICS_WEBHOOK_TOKEN` = mesmo valor do `EVOLUTION_WEBHOOK_TOKEN` no `.env`
-   - `EVOLUTION_BASE_URL`, `EVOLUTION_API_KEY`, `EVOLUTION_INSTANCE`, `OWNER_PHONE`, `OWNER_EMAIL`, `SMTP_FROM`
-3. Crie credenciais (uma vez):
-   - **Anthropic** com sua chave
-   - **Postgres** apontando para seu banco (so se for usar workflows 02 e 03)
-4. Importe os 4 JSONs de [`n8n/workflows/`](n8n/workflows) e ative cada um
-
-### B) Apontar o webhook da Evolution para o N8N
-
-Pelo painel da Evolution, configure o webhook global da instancia
-para `https://n8n.escritoriowl.xyz/webhook/evolution-webhook` (rota do
-workflow `01_capture_messages`).
-
-### C) Para testar com sua maquina local
-
-Como sua Evolution esta na nuvem e o Zaplytics no seu PC, voce precisa
-de um tunel para a Evolution conseguir alcancar a API local:
-
-```bash
-# opcao 1: cloudflared
-cloudflared tunnel --url http://localhost:4000
-
-# opcao 2: ngrok
-ngrok http 4000
+```
+WhatsApp -> Evolution -> N8N (webhook publico) -> Zaplytics -> IA + DB
 ```
 
-Use a URL publica gerada no campo `ZAPLYTICS_API_URL` do N8N.
+### Passo a passo
+
+1. **Importar os workflows** — siga [`n8n/workflows/README.md`](n8n/workflows/README.md)
+   (variaveis, credenciais e import dos 4 JSONs).
+
+2. **Ativar o workflow 01** no N8N. Ele expoe automaticamente:
+   `https://n8n.escritoriowl.xyz/webhook/zaplytics`
+
+3. **Apontar a Evolution para esse webhook**:
+
+   ```bash
+   curl -X POST https://evolution.escritoriowl.xyz/webhook/set/atendimento \
+     -H "apikey: $EVOLUTION_API_KEY" \
+     -H "content-type: application/json" \
+     -d '{
+       "url": "https://n8n.escritoriowl.xyz/webhook/zaplytics",
+       "enabled": true,
+       "events": ["MESSAGES_UPSERT"]
+     }'
+   ```
+
+4. Quando o Zaplytics estiver no VPS (ver secao "Subir no VPS Orion" abaixo),
+   defina no N8N a variavel `ZAPLYTICS_API_URL=https://zaplytics.escritoriowl.xyz`.
+   O workflow 01 ja faz o forward automatico.
+
+### E enquanto eu estiver desenvolvendo no PC?
+
+Voce nao precisa conectar nada. O dashboard local roda em **modo memory**
+com dados de demonstracao — da pra clicar em tudo e validar UI/fluxo. Quando
+quiser ver dados reais, **subir o Zaplytics no VPS** e pronto.
 
 ---
 

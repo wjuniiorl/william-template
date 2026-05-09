@@ -17,17 +17,12 @@ npm run dev
 - Web em http://localhost:5173 (Vite, com proxy `/api` -> localhost:4000)
 - API em http://localhost:4000 (storage em memoria, dados de demo carregados)
 
-Para a IA real, preencha `ANTHROPIC_API_KEY` e reinicie.
+O dashboard local **nao precisa estar conectado** a Evolution/N8N pra
+ser usado em desenvolvimento — ele ja vem com seed e roda 100%
+isolado. Para a IA real, preencha `ANTHROPIC_API_KEY` e reinicie.
 
-Para a Evolution alcancar sua maquina:
-
-```bash
-cloudflared tunnel --url http://localhost:4000
-# ou
-ngrok http 4000
-```
-
-E aponte o webhook no N8N para essa URL publica.
+Quando quiser ver dados de mensagens reais, suba o Zaplytics no VPS
+(secao 2) — eh tudo VPS-VPS, nao precisa de tunel/ngrok.
 
 ---
 
@@ -129,11 +124,15 @@ curl -X POST https://evolution.escritoriowl.xyz/webhook/set/atendimento \
   -H "apikey: $EVOLUTION_API_KEY" \
   -H "content-type: application/json" \
   -d '{
-    "url": "https://n8n.escritoriowl.xyz/webhook/evolution-webhook",
+    "url": "https://n8n.escritoriowl.xyz/webhook/zaplytics",
     "enabled": true,
     "events": ["MESSAGES_UPSERT"]
   }'
 ```
+
+A URL `/webhook/zaplytics` eh exposta pelo workflow `01_capture_messages.json`
+quando voce o ativa no N8N (ele tem `webhookId` fixo, entao a URL nao muda
+entre import/exports).
 
 ---
 

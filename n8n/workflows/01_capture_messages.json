@@ -4,7 +4,7 @@
     {
       "parameters": {
         "httpMethod": "POST",
-        "path": "evolution-webhook",
+        "path": "zaplytics",
         "responseMode": "lastNode",
         "options": {}
       },
@@ -13,7 +13,8 @@
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 1.1,
       "position": [240, 300],
-      "webhookId": "evolution-webhook"
+      "notes": "URL publica gerada pelo N8N: https://n8n.escritoriowl.xyz/webhook/zaplytics  (use no painel da Evolution -> Webhooks)",
+      "webhookId": "zaplytics-evolution-capture"
     },
     {
       "parameters": {
