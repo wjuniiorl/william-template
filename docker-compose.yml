@@ -1,0 +1,94 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: zaplytics-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: wad
+      POSTGRES_PASSWORD: wad
+      POSTGRES_DB: wad
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5432:5432"
+
+  evolution:
+    image: atendai/evolution-api:latest
+    container_name: zaplytics-evolution
+    restart: unless-stopped
+    environment:
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:-changeme}
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://wad:wad@postgres:5432/evolution
+      WEBHOOK_GLOBAL_URL: http://n8n:5678/webhook/evolution-webhook
+      WEBHOOK_GLOBAL_ENABLED: "true"
+    depends_on:
+      - postgres
+    ports:
+      - "8080:8080"
+
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: zaplytics-n8n
+    restart: unless-stopped
+    environment:
+      N8N_HOST: localhost
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      WEBHOOK_URL: http://localhost:5678/
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: wad
+      DB_POSTGRESDB_PASSWORD: wad
+      ZAPLYTICS_API_URL: http://api:4000
+      ZAPLYTICS_WEBHOOK_TOKEN: ${EVOLUTION_WEBHOOK_TOKEN:-change-me}
+      EVOLUTION_BASE_URL: http://evolution:8080
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:-changeme}
+      EVOLUTION_INSTANCE: ${EVOLUTION_INSTANCE:-atendimento}
+    depends_on:
+      - postgres
+    ports:
+      - "5678:5678"
+    volumes:
+      - n8ndata:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: ../../Dockerfile.api
+    container_name: zaplytics-api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://wad:wad@postgres:5432/wad
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-4-6}
+      EVOLUTION_BASE_URL: http://evolution:8080
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:-changeme}
+      EVOLUTION_INSTANCE: ${EVOLUTION_INSTANCE:-atendimento}
+      EVOLUTION_WEBHOOK_TOKEN: ${EVOLUTION_WEBHOOK_TOKEN:-change-me}
+      JWT_SECRET: ${JWT_SECRET:-change-me}
+      PORT: "4000"
+    depends_on:
+      - postgres
+    ports:
+      - "4000:4000"
+
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: ../../Dockerfile.web
+    container_name: zaplytics-web
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "5173:80"
+
+volumes:
+  pgdata:
+  n8ndata:

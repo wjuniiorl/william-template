@@ -1,0 +1,73 @@
+{
+  "name": "Zaplytics — 04 Follow-up inteligente (cron 30min)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "minutes", "minutesInterval": 30 }] }
+      },
+      "id": "Cron",
+      "name": "Cron 30 min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select c.id, c.name, c.phone,\n       extract(epoch from now() - max(m.timestamp))::int / 60 as minutos_aguardando\nfrom clients c\njoin messages m on m.client_id = c.id\nwhere m.direction = 'in' and m.read = false\ngroup by c.id\nhaving extract(epoch from now() - max(m.timestamp))::int / 60 > 180\norder by minutos_aguardando desc\nlimit 20;"
+      },
+      "id": "PG",
+      "name": "Aguardando > 3h",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [460, 300],
+      "credentials": { "postgres": { "id": "1", "name": "Postgres Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into tasks (client_id, title, priority, source)\nvalues ($1, $2, 'high', 'Follow-up automatico — sem resposta ha mais de 3h');",
+        "additionalFields": {
+          "queryParameters": "={{$json.id}},Retornar para {{$json.name}} (aguardando {{$json.minutos_aguardando}} min)"
+        }
+      },
+      "id": "Task",
+      "name": "Criar task de follow-up",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [700, 220],
+      "credentials": { "postgres": { "id": "1", "name": "Postgres Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.EVOLUTION_BASE_URL}}/message/sendText/{{$env.EVOLUTION_INSTANCE}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{$env.EVOLUTION_API_KEY}}" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"number\": \"{{$env.OWNER_PHONE}}\", \"text\": \"⏰ *Cliente esquecido* — {{$json.name}} aguarda ha {{$json.minutos_aguardando}} min.\" }"
+      },
+      "id": "Notify",
+      "name": "Notificar dono",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [700, 380]
+    }
+  ],
+  "connections": {
+    "Cron 30 min": { "main": [[{ "node": "Aguardando > 3h", "type": "main", "index": 0 }]] },
+    "Aguardando > 3h": {
+      "main": [[
+        { "node": "Criar task de follow-up", "type": "main", "index": 0 },
+        { "node": "Notificar dono", "type": "main", "index": 0 }
+      ]]
+    }
+  },
+  "settings": { "executionOrder": "v1" }
+}

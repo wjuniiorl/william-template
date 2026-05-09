@@ -1,0 +1,92 @@
+{
+  "name": "Zaplytics — 03 Resumo final do dia (18h)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "cronExpression", "expression": "0 18 * * 1-5" }] }
+      },
+      "id": "Cron",
+      "name": "Cron 18h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "with hoje as (select now()::date as d)\nselect\n  (select count(*) from messages, hoje where timestamp::date = d) as total_messages,\n  (select count(*) from messages where direction = 'in' and read = false) as nao_lidas,\n  (select count(*) from tasks where status in ('open','doing')) as tasks_pendentes,\n  (select json_agg(json_build_object('cliente', c.name, 'resumo', s.resumo, 'urgencia', s.urgencia))\n     from ai_summaries s join clients c on c.id = s.client_id\n     where s.created_at::date = (select d from hoje)) as resumos;"
+      },
+      "id": "Query",
+      "name": "Buscar dados do dia",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [460, 300],
+      "credentials": { "postgres": { "id": "1", "name": "Postgres Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "model": "claude-sonnet-4-6",
+        "system": "Voce eh um chefe de gabinete. Gere um resumo executivo do dia com 4 secoes: 1) Visao geral em 2 linhas; 2) Tarefas pendentes; 3) Clientes esquecidos; 4) Prioridades para amanha. Use bullet points curtos e portugues claro. Sem rodeios.",
+        "messages": {
+          "values": [
+            { "role": "user", "content": "=Dados:\n{{ JSON.stringify($json) }}" }
+          ]
+        },
+        "options": { "maxTokens": 800 }
+      },
+      "id": "AI",
+      "name": "Anthropic — resumo do dia",
+      "type": "@n8n/n8n-nodes-langchain.anthropic",
+      "typeVersion": 1,
+      "position": [700, 300],
+      "credentials": { "anthropicApi": { "id": "2", "name": "Anthropic Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.EVOLUTION_BASE_URL}}/message/sendText/{{$env.EVOLUTION_INSTANCE}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{$env.EVOLUTION_API_KEY}}" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"number\": \"{{$env.OWNER_PHONE}}\", \"text\": \"📊 *Resumo do dia*\\n\\n{{$json.text}}\" }"
+      },
+      "id": "WA",
+      "name": "Enviar para WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [940, 220]
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{$env.SMTP_FROM}}",
+        "toEmail": "={{$env.OWNER_EMAIL}}",
+        "subject": "📊 Resumo do dia — Zaplytics",
+        "emailFormat": "text",
+        "text": "={{$json.text}}"
+      },
+      "id": "Mail",
+      "name": "Enviar email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [940, 380],
+      "credentials": { "smtp": { "id": "3", "name": "SMTP Zaplytics" } }
+    }
+  ],
+  "connections": {
+    "Cron 18h": { "main": [[{ "node": "Buscar dados do dia", "type": "main", "index": 0 }]] },
+    "Buscar dados do dia": { "main": [[{ "node": "Anthropic — resumo do dia", "type": "main", "index": 0 }]] },
+    "Anthropic — resumo do dia": {
+      "main": [[
+        { "node": "Enviar para WhatsApp", "type": "main", "index": 0 },
+        { "node": "Enviar email", "type": "main", "index": 0 }
+      ]]
+    }
+  },
+  "settings": { "executionOrder": "v1" }
+}

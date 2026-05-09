@@ -1,0 +1,80 @@
+{
+  "name": "Zaplytics — 02 Resumo IA (cron 5min)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": { "interval": [{ "field": "minutes", "minutesInterval": 5 }] }
+      },
+      "id": "Cron",
+      "name": "Every 5 min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select c.id as client_id, c.name, c.phone,\n       json_agg(json_build_object('from', m.direction, 'body', m.body, 'timestamp', m.timestamp) order by m.timestamp) as messages\nfrom clients c\njoin messages m on m.client_id = c.id\nwhere m.timestamp > now() - interval '6 hours'\ngroup by c.id\nhaving bool_or(m.direction = 'in' and m.read = false)\nlimit 25;"
+      },
+      "id": "Postgres",
+      "name": "Buscar conversas pendentes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [460, 300],
+      "credentials": { "postgres": { "id": "1", "name": "Postgres Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "model": "claude-sonnet-4-6",
+        "system": "Voce eh um gerente operacional de atendimento. Resuma a conversa em JSON com os campos: cliente, resumo, palavras_chave, urgencia (high/medium/low/none), sentimento (happy/neutral/frustrated/angry), proxima_acao, task. NUNCA escreva texto fora do JSON.",
+        "messages": {
+          "values": [
+            {
+              "role": "user",
+              "content": "=Cliente: {{$json.name}} ({{$json.phone}})\nMensagens: {{ JSON.stringify($json.messages) }}\n\nResponda apenas com o JSON."
+            }
+          ]
+        },
+        "options": { "maxTokens": 600 }
+      },
+      "id": "Anthropic",
+      "name": "Anthropic — gerar resumo",
+      "type": "@n8n/n8n-nodes-langchain.anthropic",
+      "typeVersion": 1,
+      "position": [700, 300],
+      "credentials": { "anthropicApi": { "id": "2", "name": "Anthropic Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const json = JSON.parse($json.text || $json.message?.content || '{}');\nreturn [{ json: { client_id: $('Buscar conversas pendentes').item.json.client_id, ...json } }];"
+      },
+      "id": "Parse",
+      "name": "Parse JSON",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [940, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into ai_summaries (client_id, resumo, palavras_chave, urgencia, sentimento, proxima_acao, task_text)\nvalues ($1, $2, $3::jsonb, $4, $5, $6, $7);",
+        "additionalFields": {
+          "queryParameters": "={{$json.client_id}},{{$json.resumo}},{{ JSON.stringify($json.palavras_chave) }},{{$json.urgencia}},{{$json.sentimento}},{{$json.proxima_acao}},{{$json.task}}"
+        }
+      },
+      "id": "PG-save",
+      "name": "Salvar no Postgres",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1180, 300],
+      "credentials": { "postgres": { "id": "1", "name": "Postgres Zaplytics" } }
+    }
+  ],
+  "connections": {
+    "Every 5 min": { "main": [[{ "node": "Buscar conversas pendentes", "type": "main", "index": 0 }]] },
+    "Buscar conversas pendentes": { "main": [[{ "node": "Anthropic — gerar resumo", "type": "main", "index": 0 }]] },
+    "Anthropic — gerar resumo": { "main": [[{ "node": "Parse JSON", "type": "main", "index": 0 }]] },
+    "Parse JSON": { "main": [[{ "node": "Salvar no Postgres", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
