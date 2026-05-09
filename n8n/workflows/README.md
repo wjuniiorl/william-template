@@ -1,63 +1,77 @@
 # Workflows N8N — Zaplytics
 
-Importe estes 4 workflows no seu N8N (`https://n8n.escritoriowl.xyz`) e
-configure as variaveis e credenciais uma unica vez.
+Voce tem **duas opcoes** de organizacao no seu N8N. Escolha uma:
 
-## Variaveis (Settings -> Variables)
+| Opcao | Arquivo | Quando usar |
+|-------|---------|-------------|
+| **All-in-one** *(recomendado)* | `00_all_in_one.json` | Importa **1 workflow so** que faz tudo: webhook + IA + tasks + follow-up + resumo do dia |
+| **Modular** | `01_*` ate `04_*.json` | Importa **4 workflows** separados — mais facil de debugar/desativar peca a peca |
 
-| Nome                      | Exemplo                                           |
-|---------------------------|---------------------------------------------------|
-| `ZAPLYTICS_API_URL`       | `https://zaplytics.escritoriowl.xyz`              |
-| `ZAPLYTICS_WEBHOOK_TOKEN` | `<mesmo valor do .env do Zaplytics>`              |
-| `EVOLUTION_BASE_URL`      | `https://evolution.escritoriowl.xyz`              |
-| `EVOLUTION_API_KEY`       | `<sua chave>`                                     |
-| `EVOLUTION_INSTANCE`      | `atendimento` (ou o nome que voce usa)            |
-| `OWNER_PHONE`             | `5511999999999`                                   |
-| `OWNER_EMAIL`             | `william@escritoriowl.xyz`                        |
-| `SMTP_FROM`               | `zaplytics@escritoriowl.xyz`                      |
+> Os dois fazem a mesma coisa. Nao importe os dois ao mesmo tempo (vao competir pelo mesmo path `/webhook/zaplytics`).
 
-## Credenciais
+---
 
-| Tipo            | Para que serve                                |
-|-----------------|-----------------------------------------------|
-| Anthropic API   | Workflows 02 (resumo) e 03 (resumo do dia)    |
-| Postgres        | Workflows 02, 03 e 04 (le e grava no banco)   |
-| SMTP            | Workflow 03 (email do resumo do dia)          |
+## Pre-requisitos no seu N8N
 
-## Workflows
+O `00_all_in_one.json` usa o **mesmo padrao de nodes** que voce ja usa no
+workflow do Reef Tank. Antes de importar, garanta:
 
-### 01_capture_messages.json — Webhook Evolution -> Zaplytics
+### Nodes da comunidade
 
-- **URL publica gerada pelo N8N:**
-  `https://n8n.escritoriowl.xyz/webhook/zaplytics`
-- Recebe payload da Evolution (`messages.upsert`)
-- Filtra eventos relevantes
-- Forwarda para `${ZAPLYTICS_API_URL}/api/evolution/webhook` com header `x-webhook-token`
+- **`n8n-nodes-evolution-api`** — instalado em **Settings -> Community Nodes** (voce ja tem)
 
-### 02_ai_summary.json — Resumo IA (cron 5min)
+### Credenciais (os nomes precisam bater com os do JSON)
 
-- A cada 5 min busca conversas com mensagens nao lidas das ultimas 6h
-- Manda pra Anthropic (`claude-sonnet-4-6`) e salva em `ai_summaries`
+| Nome no N8N            | Tipo                | Para que serve                        |
+|------------------------|---------------------|---------------------------------------|
+| `Evolution account`    | Evolution API       | Enviar mensagens pela sua instancia (`escritorio-wl`) |
+| `w.juniiorl`           | HTTP Header Auth    | Chave da Anthropic (header `x-api-key`) |
+| `Postgres Zaplytics`   | Postgres            | Le e grava no banco do Zaplytics       |
+| `SMTP Zaplytics`       | SMTP                | Resumo do dia por email                |
 
-### 03_daily_report.json — Resumo final do dia (18h)
+> Se voce ja tem `Evolution account` e `w.juniiorl` (do workflow do Reef),
+> elas sao reaproveitadas — o N8N vai mapear pelo nome no momento do import.
 
-- Cron `0 18 * * 1-5`
-- Gera resumo executivo do dia
-- Envia por WhatsApp (Evolution) e email (SMTP)
+### Variaveis (Settings -> Variables)
 
-### 04_followup_inteligente.json — Follow-up automatico (cron 30min)
+Sao usadas direto via `{{ $env.VAR }}` no workflow.
 
-- Detecta clientes sem resposta ha mais de 3h
-- Cria task com prioridade alta
-- Notifica voce por WhatsApp
+| Nome           | Exemplo                          | Onde eh usado                          |
+|----------------|----------------------------------|----------------------------------------|
+| `OWNER_PHONE`  | `5511999999999@s.whatsapp.net`   | Numero pra onde mandar follow-up + resumo do dia |
+| `OWNER_EMAIL`  | `william@escritoriowl.xyz`       | Email do resumo do dia                 |
+| `SMTP_FROM`    | `zaplytics@escritoriowl.xyz`     | Remetente do email                     |
 
-## Como conectar a Evolution ao webhook
+> **Detalhe da Evolution**: o node usa `remoteJid` no formato completo
+> (`5511999999999@s.whatsapp.net`). Se voce passar so o numero, geralmente
+> tambem funciona — depende da versao do node.
 
-Apos importar e ativar o workflow 01, configure a Evolution para mandar
-eventos pro N8N:
+### Banco
+
+O Postgres precisa ter o schema do Zaplytics aplicado. Rode uma vez:
 
 ```bash
-curl -X POST https://evolution.escritoriowl.xyz/webhook/set/atendimento \
+psql "$DATABASE_URL" -f db/migrations/0001_init.sql
+```
+
+---
+
+## Importar e ativar
+
+1. Abra `https://n8n.escritoriowl.xyz`
+2. **Workflows -> Import from File** -> escolha `00_all_in_one.json`
+3. **Ative** o workflow (toggle no topo direito)
+4. A URL publica fica:
+   ```
+   https://n8n.escritoriowl.xyz/webhook/zaplytics
+   ```
+
+## Apontar a Evolution para o webhook
+
+Pelo painel da Evolution ou via curl:
+
+```bash
+curl -X POST https://evolution.escritoriowl.xyz/webhook/set/escritorio-wl \
   -H "apikey: $EVOLUTION_API_KEY" \
   -H "content-type: application/json" \
   -d '{
@@ -67,12 +81,64 @@ curl -X POST https://evolution.escritoriowl.xyz/webhook/set/atendimento \
   }'
 ```
 
-Ou pelo painel da Evolution: **Instances -> atendimento -> Webhooks -> URL**.
-
-Pronto. Quando uma mensagem chegar no WhatsApp:
+Pronto. Quando uma mensagem chegar:
 
 ```
-WhatsApp -> Evolution -> N8N (workflow 01) -> Zaplytics API -> Postgres + IA + WebSocket
-                                                                      |
-                                                              Dashboard atualiza em tempo real
+WhatsApp -> Evolution -> N8N (00_all_in_one) -> Postgres + IA + tasks
+                                                      |
+                                       Dashboard le via Zaplytics API
 ```
+
+---
+
+## O que o all-in-one faz, em detalhe
+
+### Trigger 1: Webhook (cada mensagem nova)
+
+```
+[Webhook] -> [Extrai Dados (Code)] -> [IF Validar Mensagem]
+                                          |
+                                          +-- (false: grupo, fromMe, vazio) -> [Response ignored]
+                                          |
+                                          +-- (true) -> [Postgres upsert client]
+                                                         -> [Postgres insert message]
+                                                         -> [Postgres historico]
+                                                         -> [Monta Prompt (Code)]
+                                                         -> [Claude API (HTTP Request)]
+                                                         -> [Parse JSON IA (Code)]
+                                                         -> [Postgres salvar resumo]
+                                                         -> [IF tem task?]
+                                                              +-- true: [Postgres criar task] -> [Response ok]
+                                                              +-- false: [Response ok]
+```
+
+### Trigger 2: Cron a cada 30 min (follow-up)
+
+```
+[Cron 30min] -> [Postgres aguardando >3h]
+                  +-- [Postgres task de follow-up]
+                  +-- [WhatsApp notificar dono via Evolution]
+```
+
+### Trigger 3: Cron 18h Seg-Sex (resumo do dia)
+
+```
+[Cron 18h] -> [Postgres agregar dia] -> [Monta Prompt (Code)]
+                                          -> [Claude API]
+                                          -> [Extrai texto]
+                                          -> [WhatsApp resumo do dia (Evolution)]
+                                          -> [Email resumo do dia]
+```
+
+---
+
+## Opcao B — Modular (4 workflows)
+
+Se preferir 1 workflow por responsabilidade, importe `01_*` ate `04_*.json`.
+No modo modular, o workflow 01 faz **forward** do payload pra API do
+Zaplytics (`{{ $env.ZAPLYTICS_API_URL }}/api/evolution/webhook`), que entao
+processa e persiste. Os crons 02/03/04 falam direto com Postgres + Anthropic
++ Evolution.
+
+Use esse modo se voce quer separar "captura" de "processamento" — facilita
+debug, e a Zaplytics API fica responsavel pela parte pesada.

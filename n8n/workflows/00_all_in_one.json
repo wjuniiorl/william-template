@@ -1,0 +1,433 @@
+{
+  "name": "Zaplytics — All-in-one (captura + IA + tasks + follow-up + resumo do dia)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "zaplytics",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-160, 0],
+      "id": "webhook-trigger",
+      "name": "Webhook Evolution",
+      "notes": "URL publica: https://n8n.escritoriowl.xyz/webhook/zaplytics — coloque no painel da Evolution",
+      "webhookId": "zaplytics-webhook"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            { "field": "cronExpression", "expression": "0 */30 * * * *" }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-160, 600],
+      "id": "schedule-followup",
+      "name": "Cron 30min — Follow-up"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            { "field": "cronExpression", "expression": "0 0 18 * * 1-5" }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-160, 1000],
+      "id": "schedule-daily",
+      "name": "Cron 18h — Resumo do dia"
+    },
+
+    {
+      "parameters": {
+        "jsCode": "// EXTRAI DADOS DO PAYLOAD DA EVOLUTION\nconst body = $input.first().json.body || $input.first().json;\n\nconst remoteJid = body?.data?.key?.remoteJid || '';\nconst remetente = remoteJid.split('@')[0];\nconst fromMe    = body?.data?.key?.fromMe === true;\nconst event     = body?.event || '';\nconst pushName  = body?.data?.pushName || remetente;\nconst externalId = body?.data?.key?.id || null;\nconst tsUnix   = body?.data?.messageTimestamp || Math.floor(Date.now()/1000);\n\nconst messageData = body?.data?.message || {};\nlet textoMensagem = '';\nlet temImagem = false;\nlet imageBase64 = null;\n\nif (messageData?.conversation) {\n  textoMensagem = messageData.conversation;\n} else if (messageData?.extendedTextMessage?.text) {\n  textoMensagem = messageData.extendedTextMessage.text;\n} else if (messageData?.imageMessage) {\n  textoMensagem = messageData.imageMessage.caption || '[imagem]';\n  temImagem = true;\n  imageBase64 = body.data.message?.base64 || body.data.base64 || null;\n}\n\nreturn [{\n  json: {\n    event,\n    remetente,\n    pushName,\n    fromMe,\n    remoteJid,\n    external_id: externalId,\n    texto: textoMensagem,\n    tem_imagem: temImagem,\n    imagem_base64: imageBase64,\n    ts_iso: new Date(tsUnix * 1000).toISOString()\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [60, 0],
+      "id": "code-extract",
+      "name": "Extrai Dados"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            {
+              "id": "is-msg-upsert",
+              "leftValue": "={{ $json.event }}",
+              "rightValue": "messages.upsert",
+              "operator": { "type": "string", "operation": "equals" }
+            },
+            {
+              "id": "not-from-me",
+              "leftValue": "={{ $json.fromMe }}",
+              "rightValue": "false",
+              "operator": { "type": "boolean", "operation": "false", "singleValue": true }
+            },
+            {
+              "id": "texto-presente",
+              "leftValue": "={{ $json.texto }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "notEmpty", "singleValue": true }
+            },
+            {
+              "id": "nao-grupo",
+              "leftValue": "={{ $json.remoteJid }}",
+              "rightValue": "@g.us",
+              "operator": { "type": "string", "operation": "notEndsWith" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [280, 0],
+      "id": "if-valid",
+      "name": "Validar Mensagem"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into clients (phone, name, avatar_hue) values ($1, $2, abs(hashtext($1)) % 360) on conflict (phone) do update set name = excluded.name returning id, name, phone;",
+        "additionalFields": {
+          "queryParameters": "={{$json.remetente}},{{$json.pushName}}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [500, -120],
+      "id": "pg-upsert-client",
+      "name": "Postgres — upsert client",
+      "credentials": { "postgres": { "id": "Postgres Zaplytics", "name": "Postgres Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into messages (client_id, direction, body, timestamp, read, external_id) values ($1, 'in', $2, $3, false, $4) on conflict (external_id) do nothing returning id, client_id;",
+        "additionalFields": {
+          "queryParameters": "={{$json.id}},{{ $('Extrai Dados').item.json.texto }},{{ $('Extrai Dados').item.json.ts_iso }},{{ $('Extrai Dados').item.json.external_id }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [720, -120],
+      "id": "pg-insert-msg",
+      "name": "Postgres — insert message",
+      "credentials": { "postgres": { "id": "Postgres Zaplytics", "name": "Postgres Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select c.id as client_id, c.name as cliente, c.phone, json_agg(json_build_object('from', m.direction, 'body', m.body, 'timestamp', m.timestamp) order by m.timestamp) as messages from clients c join messages m on m.client_id = c.id where c.id = $1 group by c.id;",
+        "additionalFields": {
+          "queryParameters": "={{$json.client_id}}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [940, -120],
+      "id": "pg-history",
+      "name": "Postgres — historico",
+      "credentials": { "postgres": { "id": "Postgres Zaplytics", "name": "Postgres Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "// MONTA PROMPT PARA CLAUDE — formato Zaplytics\nconst hist = $input.first().json;\n\nconst systemPrompt = `Voce eh um gerente operacional de atendimento ao cliente.\nLeia o historico da conversa em portugues e devolva UM JSON estrito,\nsem texto fora do JSON.\n\nRegras:\n- resumo em ate 140 caracteres\n- urgencia: high | medium | low | none\n- sentimento: happy | neutral | frustrated | angry\n- proxima_acao em ate 120 caracteres\n- task curta no infinitivo (ou string vazia se nao couber)\n- nunca inventar informacao\n\nFormato OBRIGATORIO:\n{\n  \"cliente\": \"\",\n  \"resumo\": \"\",\n  \"palavras_chave\": [],\n  \"urgencia\": \"\",\n  \"sentimento\": \"\",\n  \"proxima_acao\": \"\",\n  \"task\": \"\"\n}`;\n\nconst userText = `Cliente: ${hist.cliente} (${hist.phone})\\nMensagens: ${JSON.stringify(hist.messages)}\\n\\nResponda apenas com o JSON.`;\n\nconst bodyAPI = JSON.stringify({\n  model: 'claude-sonnet-4-20250514',\n  max_tokens: 700,\n  system: systemPrompt,\n  messages: [{ role: 'user', content: userText }]\n});\n\nreturn [{ json: { bodyAPI, client_id: hist.client_id } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1160, -120],
+      "id": "code-prompt",
+      "name": "Monta Prompt"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.bodyAPI }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1380, -120],
+      "id": "http-claude",
+      "name": "Claude API",
+      "credentials": { "httpHeaderAuth": { "id": "w.juniiorl", "name": "w.juniiorl" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse da resposta Claude e prepara para gravar\nconst response = $input.first().json;\nconst raw = response?.content?.[0]?.text || '{}';\nconst start = raw.indexOf('{');\nconst end   = raw.lastIndexOf('}');\nconst json  = JSON.parse(start === -1 ? '{}' : raw.slice(start, end + 1));\nconst clientId = $('Monta Prompt').item.json.client_id;\n\nreturn [{ json: {\n  client_id: clientId,\n  resumo: json.resumo || '',\n  palavras_chave: json.palavras_chave || [],\n  urgencia: json.urgencia || 'none',\n  sentimento: json.sentimento || 'neutral',\n  proxima_acao: json.proxima_acao || '',\n  task: (json.task || '').trim()\n}}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1600, -120],
+      "id": "code-parse",
+      "name": "Parse JSON IA"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into ai_summaries (client_id, resumo, palavras_chave, urgencia, sentimento, proxima_acao, task_text) values ($1, $2, $3::jsonb, $4, $5, $6, $7);",
+        "additionalFields": {
+          "queryParameters": "={{$json.client_id}},{{$json.resumo}},{{ JSON.stringify($json.palavras_chave) }},{{$json.urgencia}},{{$json.sentimento}},{{$json.proxima_acao}},{{$json.task}}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [1820, -120],
+      "id": "pg-save-summary",
+      "name": "Postgres — salvar resumo",
+      "credentials": { "postgres": { "id": "Postgres Zaplytics", "name": "Postgres Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "loose" },
+          "conditions": [
+            {
+              "id": "has-task",
+              "leftValue": "={{ $json.task }}",
+              "rightValue": "",
+              "operator": { "type": "string", "operation": "notEmpty", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2040, -120],
+      "id": "if-task",
+      "name": "Tem task?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into tasks (client_id, title, priority, source) values ($1, $2, $3, $4);",
+        "additionalFields": {
+          "queryParameters": "={{$json.client_id}},{{$json.task}},{{$json.urgencia}},{{$json.resumo}}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [2260, -200],
+      "id": "pg-insert-task",
+      "name": "Postgres — criar task",
+      "credentials": { "postgres": { "id": "Postgres Zaplytics", "name": "Postgres Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"status\": \"ok\" }",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2480, -120],
+      "id": "respond-ok",
+      "name": "Webhook Response (ok)"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"status\": \"ignored\", \"reason\": \"validation_failed\" }",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [500, 200],
+      "id": "respond-ignored",
+      "name": "Webhook Response (ignored)"
+    },
+
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select c.id, c.name, c.phone, extract(epoch from now() - max(m.timestamp))::int / 60 as minutos_aguardando from clients c join messages m on m.client_id = c.id where m.direction = 'in' and m.read = false group by c.id having extract(epoch from now() - max(m.timestamp))::int / 60 > 180 order by minutos_aguardando desc limit 20;"
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [60, 600],
+      "id": "pg-followup-find",
+      "name": "Postgres — aguardando >3h",
+      "credentials": { "postgres": { "id": "Postgres Zaplytics", "name": "Postgres Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "insert into tasks (client_id, title, priority, source) values ($1, $2, 'high', 'Follow-up automatico — sem resposta ha mais de 3h');",
+        "additionalFields": {
+          "queryParameters": "={{$json.id}},Retornar para {{$json.name}} (aguardando {{$json.minutos_aguardando}} min)"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [280, 500],
+      "id": "pg-followup-task",
+      "name": "Postgres — task de follow-up",
+      "credentials": { "postgres": { "id": "Postgres Zaplytics", "name": "Postgres Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "resource": "messages-api",
+        "instanceName": "escritorio-wl",
+        "remoteJid": "={{ $env.OWNER_PHONE }}",
+        "messageText": "=⏰ *Cliente esquecido* — {{$json.name}} aguarda ha {{$json.minutos_aguardando}} min.",
+        "options_message": {}
+      },
+      "type": "n8n-nodes-evolution-api.evolutionApi",
+      "typeVersion": 1,
+      "position": [280, 700],
+      "id": "evo-followup",
+      "name": "WhatsApp — notificar dono",
+      "credentials": { "evolutionApi": { "id": "Evolution account", "name": "Evolution account" } }
+    },
+
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "with hoje as (select now()::date as d) select (select count(*) from messages, hoje where timestamp::date = d) as total_messages, (select count(*) from messages where direction = 'in' and read = false) as nao_lidas, (select count(*) from tasks where status in ('open','doing')) as tasks_pendentes, coalesce((select json_agg(json_build_object('cliente', c.name, 'resumo', s.resumo, 'urgencia', s.urgencia)) from ai_summaries s join clients c on c.id = s.client_id where s.created_at::date = (select d from hoje)), '[]'::json) as resumos;"
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [60, 1000],
+      "id": "pg-daily",
+      "name": "Postgres — agregar dia",
+      "credentials": { "postgres": { "id": "Postgres Zaplytics", "name": "Postgres Zaplytics" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "// MONTA PROMPT PARA RESUMO EXECUTIVO DO DIA\nconst dados = $input.first().json;\n\nconst systemPrompt = `Voce eh um chefe de gabinete. Gere um resumo executivo do dia\nem 4 secoes: 1) Visao geral em 2 linhas; 2) Tarefas pendentes; 3) Clientes esquecidos;\n4) Prioridades para amanha. Use bullet points curtos, portugues claro, formato WhatsApp\n(use *negrito* para destacar). Sem rodeios.`;\n\nconst userText = `Dados do dia:\\n${JSON.stringify(dados, null, 2)}`;\n\nconst bodyAPI = JSON.stringify({\n  model: 'claude-sonnet-4-20250514',\n  max_tokens: 800,\n  system: systemPrompt,\n  messages: [{ role: 'user', content: userText }]\n});\n\nreturn [{ json: { bodyAPI } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [280, 1000],
+      "id": "code-daily-prompt",
+      "name": "Monta Prompt do dia"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "anthropic-version", "value": "2023-06-01" },
+            { "name": "content-type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.bodyAPI }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [500, 1000],
+      "id": "http-claude-daily",
+      "name": "Claude API (resumo dia)",
+      "credentials": { "httpHeaderAuth": { "id": "w.juniiorl", "name": "w.juniiorl" } }
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst texto = response?.content?.[0]?.text || '(sem resposta)';\nreturn [{ json: { texto } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [720, 1000],
+      "id": "code-daily-parse",
+      "name": "Extrai texto"
+    },
+    {
+      "parameters": {
+        "resource": "messages-api",
+        "instanceName": "escritorio-wl",
+        "remoteJid": "={{ $env.OWNER_PHONE }}",
+        "messageText": "=📊 *Resumo do dia*\n\n{{ $json.texto }}",
+        "options_message": {}
+      },
+      "type": "n8n-nodes-evolution-api.evolutionApi",
+      "typeVersion": 1,
+      "position": [940, 920],
+      "id": "evo-daily",
+      "name": "WhatsApp — resumo do dia",
+      "credentials": { "evolutionApi": { "id": "Evolution account", "name": "Evolution account" } }
+    },
+    {
+      "parameters": {
+        "fromEmail": "={{ $env.SMTP_FROM }}",
+        "toEmail": "={{ $env.OWNER_EMAIL }}",
+        "subject": "📊 Resumo do dia — Zaplytics",
+        "emailFormat": "text",
+        "text": "={{ $json.texto }}"
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [940, 1080],
+      "id": "mail-daily",
+      "name": "Email — resumo do dia",
+      "credentials": { "smtp": { "id": "SMTP Zaplytics", "name": "SMTP Zaplytics" } }
+    }
+  ],
+  "connections": {
+    "Webhook Evolution":          { "main": [[{ "node": "Extrai Dados",                "type": "main", "index": 0 }]] },
+    "Extrai Dados":               { "main": [[{ "node": "Validar Mensagem",            "type": "main", "index": 0 }]] },
+    "Validar Mensagem":           { "main": [
+                                      [{ "node": "Postgres — upsert client",  "type": "main", "index": 0 }],
+                                      [{ "node": "Webhook Response (ignored)","type": "main", "index": 0 }]
+                                  ]},
+    "Postgres — upsert client":   { "main": [[{ "node": "Postgres — insert message",   "type": "main", "index": 0 }]] },
+    "Postgres — insert message":  { "main": [[{ "node": "Postgres — historico",        "type": "main", "index": 0 }]] },
+    "Postgres — historico":       { "main": [[{ "node": "Monta Prompt",                "type": "main", "index": 0 }]] },
+    "Monta Prompt":               { "main": [[{ "node": "Claude API",                  "type": "main", "index": 0 }]] },
+    "Claude API":                 { "main": [[{ "node": "Parse JSON IA",               "type": "main", "index": 0 }]] },
+    "Parse JSON IA":              { "main": [[{ "node": "Postgres — salvar resumo",    "type": "main", "index": 0 }]] },
+    "Postgres — salvar resumo":   { "main": [[{ "node": "Tem task?",                   "type": "main", "index": 0 }]] },
+    "Tem task?":                  { "main": [
+                                      [{ "node": "Postgres — criar task",     "type": "main", "index": 0 }],
+                                      [{ "node": "Webhook Response (ok)",     "type": "main", "index": 0 }]
+                                  ]},
+    "Postgres — criar task":      { "main": [[{ "node": "Webhook Response (ok)",       "type": "main", "index": 0 }]] },
+
+    "Cron 30min — Follow-up":     { "main": [[{ "node": "Postgres — aguardando >3h",   "type": "main", "index": 0 }]] },
+    "Postgres — aguardando >3h":  { "main": [[
+                                      { "node": "Postgres — task de follow-up","type": "main", "index": 0 },
+                                      { "node": "WhatsApp — notificar dono",   "type": "main", "index": 0 }
+                                  ]]},
+
+    "Cron 18h — Resumo do dia":   { "main": [[{ "node": "Postgres — agregar dia",      "type": "main", "index": 0 }]] },
+    "Postgres — agregar dia":     { "main": [[{ "node": "Monta Prompt do dia",         "type": "main", "index": 0 }]] },
+    "Monta Prompt do dia":        { "main": [[{ "node": "Claude API (resumo dia)",     "type": "main", "index": 0 }]] },
+    "Claude API (resumo dia)":    { "main": [[{ "node": "Extrai texto",                "type": "main", "index": 0 }]] },
+    "Extrai texto":               { "main": [[
+                                      { "node": "WhatsApp — resumo do dia",   "type": "main", "index": 0 },
+                                      { "node": "Email — resumo do dia",      "type": "main", "index": 0 }
+                                  ]]}
+  },
+  "pinData": {},
+  "settings": { "executionOrder": "v1" }
+}
