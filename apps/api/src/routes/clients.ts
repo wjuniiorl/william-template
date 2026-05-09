@@ -1,16 +1,13 @@
 import { Router } from "express";
-import { listClients } from "../services/clients.js";
-import { listMessagesByClient } from "../services/messages.js";
+import { storage } from "../storage/index.js";
 
 export const clientsRouter = Router();
 
 clientsRouter.get("/", async (req, res) => {
   const status = typeof req.query.status === "string" ? req.query.status : undefined;
-  const list = await listClients({ status });
-  res.json({ data: list });
+  res.json({ data: await storage.clients.list({ status }) });
 });
 
 clientsRouter.get("/:id/messages", async (req, res) => {
-  const data = await listMessagesByClient(req.params.id);
-  res.json({ data });
+  res.json({ data: await storage.messages.listByClient(req.params.id) });
 });

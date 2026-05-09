@@ -1,16 +1,16 @@
 import { Router } from "express";
 import { z } from "zod";
-import { createTask, listTasks, updateTaskStatus } from "../services/tasks.js";
+import { storage } from "../storage/index.js";
 import { hub } from "../realtime/hub.js";
 
 export const tasksRouter = Router();
 
 tasksRouter.get("/", async (_req, res) => {
-  res.json({ data: await listTasks() });
+  res.json({ data: await storage.tasks.list() });
 });
 
 const createSchema = z.object({
-  clientId: z.string().uuid(),
+  clientId: z.string(),
   title: z.string().min(2),
   priority: z.enum(["high", "medium", "low", "none"]),
   source: z.string().optional(),
@@ -19,7 +19,7 @@ const createSchema = z.object({
 
 tasksRouter.post("/", async (req, res) => {
   const body = createSchema.parse(req.body);
-  const task = await createTask({
+  const task = await storage.tasks.create({
     ...body,
     dueAt: body.dueAt ? new Date(body.dueAt) : undefined,
   });
@@ -33,7 +33,7 @@ const updateSchema = z.object({
 
 tasksRouter.patch("/:id", async (req, res) => {
   const body = updateSchema.parse(req.body);
-  const task = await updateTaskStatus(req.params.id, body.status);
+  const task = await storage.tasks.updateStatus(req.params.id, body.status);
   if (!task) return res.status(404).json({ error: "not found" });
   hub.broadcast({ type: "task.updated", payload: task });
   res.json({ data: task });

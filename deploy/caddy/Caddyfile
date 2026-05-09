@@ -1,0 +1,22 @@
+# Alternativa: Caddy como reverse-proxy (TLS automatico).
+# Salve como /etc/caddy/Caddyfile e rode `systemctl restart caddy`.
+# Use isto SE voce nao estiver atras do Traefik do Orion.
+
+zaplytics.escritoriowl.xyz {
+    encode gzip zstd
+
+    @ws {
+        path /ws*
+    }
+
+    reverse_proxy @ws 127.0.0.1:4000 {
+        header_up Connection {http.request.header.Connection}
+        header_up Upgrade   {http.request.header.Upgrade}
+    }
+
+    reverse_proxy 127.0.0.1:4000
+
+    log {
+        output file /var/log/caddy/zaplytics.log
+    }
+}

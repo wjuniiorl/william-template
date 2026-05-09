@@ -1,79 +1,162 @@
 # Deploy
 
-## 1. Local — Docker Compose (recomendado)
+Sem Docker. O Zaplytics roda como **um unico servico Node** que ja serve a SPA
+e a API juntas. Pensado para encaixar num setup Orion existente
+(N8N + Evolution + Traefik no mesmo VPS).
+
+---
+
+## 1. Local — sem instalar nada alem de Node
 
 ```bash
-cp .env.example .env
-# preencha ANTHROPIC_API_KEY e EVOLUTION_API_KEY
-
-docker compose up -d
+npm install --workspaces
+cp .env.example .env       # ja vem em STORAGE=memory
+npm run dev
 ```
 
-Acesse:
+- Web em http://localhost:5173 (Vite, com proxy `/api` -> localhost:4000)
+- API em http://localhost:4000 (storage em memoria, dados de demo carregados)
 
-| Servico       | URL                       |
-|---------------|---------------------------|
-| Dashboard     | http://localhost:5173     |
-| API           | http://localhost:4000/api |
-| N8N           | http://localhost:5678     |
-| Evolution API | http://localhost:8080     |
-| Postgres      | localhost:5432            |
+Para a IA real, preencha `ANTHROPIC_API_KEY` e reinicie.
 
-## 2. Importando os workflows N8N
-
-1. Abra http://localhost:5678
-2. Crie credenciais:
-   - **Postgres** (`Postgres Zaplytics`) apontando para `postgres:5432/wad`
-   - **Anthropic** (`Anthropic Zaplytics`) com `ANTHROPIC_API_KEY`
-3. Importe os 4 JSONs de `n8n/workflows/`
-4. Ative cada workflow
-
-## 3. Conectando o WhatsApp na Evolution
+Para a Evolution alcancar sua maquina:
 
 ```bash
-curl -X POST http://localhost:8080/instance/create \
+cloudflared tunnel --url http://localhost:4000
+# ou
+ngrok http 4000
+```
+
+E aponte o webhook no N8N para essa URL publica.
+
+---
+
+## 2. VPS Orion — passo a passo
+
+Premissas:
+- VPS Ubuntu 22+ com **Node 20**
+- Stack Orion ja rodando (N8N, Evolution, Postgres, Traefik)
+- Subdominio `zaplytics.escritoriowl.xyz` apontando para o IP do VPS
+
+### 2.1. Instalar e iniciar
+
+```bash
+# clone fora de /opt (o setup.sh vai copiar pra /opt/zaplytics)
+sudo git clone https://github.com/wjuniiorl/wjuniiorl_resumo.git /tmp/zaplytics
+cd /tmp/zaplytics
+
+sudo ./scripts/setup.sh
+# cria usuario zaplytics, copia pra /opt/zaplytics, instala deps,
+# builda web + api e habilita o servico systemd
+```
+
+### 2.2. Configurar `.env`
+
+```bash
+sudo -u zaplytics nano /opt/zaplytics/.env
+```
+
+Recomendado:
+
+```bash
+PORT=4000
+STORAGE=postgres
+DATABASE_URL=postgres://zaplytics:SENHA@127.0.0.1:5432/zaplytics
+ANTHROPIC_API_KEY=sk-ant-...
+ANTHROPIC_MODEL=claude-sonnet-4-6
+EVOLUTION_BASE_URL=https://evolution.escritoriowl.xyz
+EVOLUTION_API_KEY=...
+EVOLUTION_INSTANCE=atendimento
+EVOLUTION_WEBHOOK_TOKEN=GERE_UMA_STRING_LONGA
+JWT_SECRET=GERE_OUTRA
+```
+
+Reinicie:
+
+```bash
+sudo systemctl restart zaplytics
+sudo journalctl -u zaplytics -f   # acompanhar logs
+```
+
+### 2.3. Criar o banco (se STORAGE=postgres)
+
+Conecte no Postgres do swarm Orion e rode:
+
+```bash
+sudo -u postgres psql -c "create user zaplytics with password 'SENHA';"
+sudo -u postgres psql -c "create database zaplytics owner zaplytics;"
+sudo -u postgres psql -d zaplytics -f /opt/zaplytics/db/migrations/0001_init.sql
+```
+
+(ou via container do swarm: `docker exec -i postgres psql -U user zaplytics < .../0001_init.sql`)
+
+### 2.4. Expor pelo Traefik do Orion
+
+```bash
+sudo cp /opt/zaplytics/deploy/traefik/zaplytics.yml \
+        /opt/orion/traefik/dynamic/zaplytics.yml
+# (use o caminho onde o seu Traefik le config dinamica)
+```
+
+O Traefik recarrega sozinho. Ajuste o `certResolver` no YAML caso o seu Orion
+use outro nome (geralmente `letsencrypt`).
+
+Sem Traefik? Use o Caddy:
+
+```bash
+sudo apt install caddy
+sudo cp /opt/zaplytics/deploy/caddy/Caddyfile /etc/caddy/Caddyfile
+sudo systemctl restart caddy
+```
+
+### 2.5. Importar workflows no N8N
+
+1. Abra `https://n8n.escritoriowl.xyz`
+2. Settings -> Variables: configure `ZAPLYTICS_API_URL` (`https://zaplytics.escritoriowl.xyz`),
+   `ZAPLYTICS_WEBHOOK_TOKEN` (mesmo do `.env`), e as outras citadas no README
+3. Importe `n8n/workflows/01_*.json` ate `04_*.json`
+4. Configure credenciais:
+   - **Anthropic** (chave API)
+   - **Postgres** (host, db, user, senha do mesmo banco)
+5. Ative cada workflow
+
+### 2.6. Apontar a Evolution para o webhook do N8N
+
+Pelo painel da Evolution ou via API:
+
+```bash
+curl -X POST https://evolution.escritoriowl.xyz/webhook/set/atendimento \
   -H "apikey: $EVOLUTION_API_KEY" \
   -H "content-type: application/json" \
-  -d '{ "instanceName": "atendimento", "qrcode": true }'
+  -d '{
+    "url": "https://n8n.escritoriowl.xyz/webhook/evolution-webhook",
+    "enabled": true,
+    "events": ["MESSAGES_UPSERT"]
+  }'
 ```
 
-Pegue o QR Code:
+---
+
+## 3. Atualizar depois de um `git pull`
 
 ```bash
-curl http://localhost:8080/instance/connect/atendimento \
-  -H "apikey: $EVOLUTION_API_KEY"
+cd /tmp/zaplytics
+git pull
+sudo ./scripts/update.sh
 ```
 
-Escaneie com o WhatsApp do celular.
+O script faz `rsync`, builda e reinicia o servico.
 
-## 4. Producao — duas opcoes
+---
 
-### A) Tudo em uma VPS
-
-`docker compose -f docker-compose.yml up -d` em uma VPS Ubuntu.
-Coloque um Caddy ou Nginx na frente para HTTPS.
-
-### B) Separado
-
-| Servico   | Sugestao                              |
-|-----------|---------------------------------------|
-| Web       | Vercel / Cloudflare Pages             |
-| API       | Render / Fly.io / Railway             |
-| Postgres  | Supabase / Neon / Render Postgres     |
-| Evolution | VPS dedicada (precisa porta 80/443)   |
-| N8N       | n8n.cloud ou self-hosted              |
-
-## 5. Variaveis de ambiente
-
-Ver `.env.example` na raiz.
-
-## 6. Migracoes
-
-Ao subir o Postgres a primeira vez via Compose, o arquivo
-`db/migrations/0001_init.sql` eh executado automaticamente.
-
-Em producao, execute manualmente:
+## 4. Comandos uteis
 
 ```bash
-psql "$DATABASE_URL" -f db/migrations/0001_init.sql
+sudo systemctl status zaplytics
+sudo systemctl restart zaplytics
+sudo journalctl -u zaplytics -f
+sudo journalctl -u zaplytics --since '1 hour ago'
+
+# health check
+curl http://127.0.0.1:4000/api/health
 ```

@@ -1,0 +1,23 @@
+# Snippet de configuracao dinamica do Traefik para apontar
+# zaplytics.escritoriowl.xyz -> 127.0.0.1:4000 (servico systemd na VPS)
+#
+# Coloque este arquivo onde o seu Traefik le configuracao dinamica
+# (ex.: /opt/orion/traefik/dynamic/zaplytics.yml ou /etc/traefik/dynamic/).
+# Ajuste o nome do certResolver para o que o Orion configurou (geralmente "letsencrypt").
+
+http:
+  routers:
+    zaplytics:
+      rule: "Host(`zaplytics.escritoriowl.xyz`)"
+      entryPoints:
+        - websecure
+      service: zaplytics
+      tls:
+        certResolver: letsencrypt
+
+  services:
+    zaplytics:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:4000"
+        passHostHeader: true

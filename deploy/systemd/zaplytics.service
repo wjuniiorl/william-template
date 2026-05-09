@@ -1,0 +1,27 @@
+[Unit]
+Description=Zaplytics — Dashboard inteligente de WhatsApp
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=zaplytics
+Group=zaplytics
+WorkingDirectory=/opt/zaplytics/apps/api
+EnvironmentFile=/opt/zaplytics/.env
+ExecStart=/usr/bin/node dist/index.js
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=zaplytics
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/zaplytics
+
+[Install]
+WantedBy=multi-user.target

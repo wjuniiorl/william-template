@@ -1,12 +1,9 @@
 import { Router, type Request, type Response } from "express";
 import { config } from "../config.js";
 import { extractText, normalizePhone, type EvolutionMessage } from "../evolution/client.js";
-import { upsertClientByPhone } from "../services/clients.js";
-import { insertMessage, listMessagesByClient } from "../services/messages.js";
+import { storage } from "../storage/index.js";
 import { summarizeConversation } from "../ai/anthropic.js";
-import { saveSummary } from "../services/summaries.js";
 import { hub } from "../realtime/hub.js";
-import { createTask } from "../services/tasks.js";
 
 export const evolutionRouter = Router();
 
@@ -17,7 +14,6 @@ evolutionRouter.post("/webhook", async (req: Request, res: Response) => {
   }
 
   const event = req.body as { event?: string; data?: EvolutionMessage };
-
   if (event.event !== "messages.upsert" || !event.data) {
     return res.json({ ok: true, ignored: true });
   }
@@ -27,8 +23,8 @@ evolutionRouter.post("/webhook", async (req: Request, res: Response) => {
   const body = extractText(m);
   if (!body) return res.json({ ok: true, empty: true });
 
-  const client = await upsertClientByPhone(phone, m.pushName ?? phone);
-  const msg = await insertMessage({
+  const client = await storage.clients.upsertByPhone(phone, m.pushName ?? phone);
+  const msg = await storage.messages.insert({
     clientId: client.id,
     direction: m.key.fromMe ? "out" : "in",
     body,
@@ -36,21 +32,17 @@ evolutionRouter.post("/webhook", async (req: Request, res: Response) => {
     externalId: m.key.id,
   });
 
-  if (msg) {
-    hub.broadcast({ type: "message.received", payload: msg });
-  }
+  if (msg) hub.broadcast({ type: "message.received", payload: msg });
 
-  // fire-and-forget AI summary on every inbound message
   if (!m.key.fromMe) {
     void runSummary(client.id, client.name, phone);
   }
-
   res.json({ ok: true });
 });
 
 async function runSummary(clientId: string, name: string, phone: string) {
   try {
-    const messages = await listMessagesByClient(clientId, 50);
+    const messages = await storage.messages.listByClient(clientId, 50);
     const summary = await summarizeConversation({
       clientName: name,
       phone,
@@ -60,11 +52,11 @@ async function runSummary(clientId: string, name: string, phone: string) {
         timestamp: m.timestamp,
       })),
     });
-    await saveSummary(clientId, summary);
+    await storage.summaries.save(clientId, summary);
     hub.broadcast({ type: "ai.summary", payload: { clientId, summary } });
 
     if (summary.task && summary.task.trim().length > 0) {
-      const task = await createTask({
+      const task = await storage.tasks.create({
         clientId,
         title: summary.task,
         priority: summary.urgencia,

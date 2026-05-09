@@ -2,6 +2,7 @@ import "dotenv/config";
 
 export const config = {
   port: Number(process.env.PORT ?? 4000),
+  storage: (process.env.STORAGE ?? "memory") as "memory" | "postgres",
   databaseUrl: process.env.DATABASE_URL ?? "postgres://wad:wad@localhost:5432/wad",
   anthropic: {
     apiKey: process.env.ANTHROPIC_API_KEY,
